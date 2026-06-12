@@ -1,0 +1,127 @@
+trigger:
+  - main
+
+pool: vivek-pool
+
+variables:
+  Directory : $(System.DefaultWorkingDirectory)/environment/dev
+  
+
+stages:
+  - stage: InitPlan
+    displayName: Init AND Plan
+    jobs:
+      - job: Init
+        displayName: Terraform Init
+        pool: vivek-pool
+        steps:
+        - task: TerraformInstaller@1
+          displayName: Terraform install
+          inputs:
+            terraformVersion: 'latest'
+        - task: TerraformTask@5
+          displayName: Terraform init
+          inputs:
+            provider: 'azurerm'
+            command: 'init'
+            workingDirectory: '$(Directory)'
+            backendServiceArm: 'microservicedeploy'
+            backendAzureRmStorageAccountName: 'stg232'
+            backendAzureRmContainerName: 'statefile'
+            backendAzureRmKey: 'terraform.tfstate'
+
+        - task: PowerShell@2
+          continueOnError: true
+          displayName: Infra Cost Estimation
+          inputs:
+            targetType: 'inline'
+            script: |
+              Invoke-WebRequest https://github.com/infracost/infracost/releases/latest/download/infracost-windows-amd64.tar.gz -OutFile infracost.tar.gz
+              tar -xvf infracost.tar.gz
+              .\infracost.exe --version
+              .\infracost.exe auth login
+              .\infracost.exe breakdown --path '$(Directory)' --format table
+        - task: TerraformTask@5
+          displayName: Terraform Plan
+          inputs:
+            provider: 'azurerm'
+            command: 'plan'
+            workingDirectory: '$(Directory)'
+            environmentServiceNameAzureRM: 'microservicedeploy'
+
+  - stage: Precheck
+    displayName: Security Checks
+    jobs:
+      - job: SecurityChecks
+        continueOnError: true
+        steps:
+        - checkout: self
+        - task: tfsec@1
+          displayName: TfSEC
+          inputs:
+            version: 'v1.26.0'
+            dir: '$(Directory)'
+
+        - task: Gitleaks@3
+          condition: always()
+          displayName: Password Check
+          inputs:
+            scanlocation: '$(Directory)'
+            configtype: 'default'
+            reportformat: 'sarif'
+
+  - stage: SecurityScan1
+    displayName: "Terraform Security Scan"
+    jobs:
+      - job: ScanningJob
+        displayName: "Scanning Terraform Code with Checkov"
+        pool:
+          name: vivek-pool
+        steps:
+          - task: UsePythonVersion@0
+            continueOnError: true
+            inputs:
+              version: '3.12.0'
+          - script: |
+                pip install checkov
+            displayName: 'Install Checkov'
+          - script: |
+              checkov -d . --framework terraform
+            displayName: 'Run Checkov Scan'
+            continueOnError: true
+
+  - stage: ManualValidation
+    displayName: Manual Validation
+    jobs:
+      - job: ManualValidation
+        pool: server
+        steps:
+        - task: ManualValidation@1
+          inputs:
+            notifyUsers: 'vivekvis321@gmail.com'
+            approvers: 'vivekvis321@gmail.com'
+
+  - stage: Deployment
+    displayName: Terraform Apply
+    jobs:
+      - job: Apply
+        steps:
+        - task: TerraformTask@5
+          displayName: Terraform init
+          inputs:
+            provider: 'azurerm'
+            command: 'init'
+            workingDirectory: '$(Directory)'
+            backendServiceArm: 'microservicedeploy'
+            backendAzureRmStorageAccountName: 'stg232'
+            backendAzureRmContainerName: 'statefile'
+            backendAzureRmKey: 'terraform.tfstate'
+
+        - task: TerraformTask@5
+          displayName: Terraform apply
+          inputs:
+            provider: 'azurerm'
+            command: 'apply'
+            workingDirectory: '$(Directory)'
+            environmentServiceNameAzureRM: 'microservicedeploy'
+
